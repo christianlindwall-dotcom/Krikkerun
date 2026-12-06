@@ -48,11 +48,16 @@ summary{padding:12px 0;cursor:pointer;font-weight:600}
 .h{display:flex;justify-content:space-between;gap:8px;width:100%;text-align:left;background:none;border:0;border-bottom:1px solid var(--line);color:var(--ink);font:inherit;padding:10px 0;cursor:pointer}
 .h small{color:var(--mute);display:block}
 .empty{color:var(--mute);padding:4px 0 12px}
+.gh input[type=checkbox]{width:22px;height:22px;padding:0}
+.share{margin:6px 16px 0;padding-top:12px;border-top:1px solid var(--line)}
+.share p{margin:6px 0 8px;font-size:14px;color:var(--mute)}
+.share .pbar{padding:0 0 8px}
+.viewer .seg,.viewer .ctl,.viewer #pbar,.viewer .goal,.viewer .share,.viewer details,.viewer .vhide,.viewer #msg{display:none}
 </style>
 </head>
 <body>
 <header>
-  <h1>Spår</h1>
+  <h1 id="ttl">Spår</h1>
   <div class="seg" role="group" aria-label="Aktivitet">
     <button data-a="run" aria-pressed="true">Löpning</button>
     <button data-a="bike" aria-pressed="false">Cykling</button>
@@ -65,7 +70,7 @@ summary{padding:12px 0;cursor:pointer;font-weight:600}
   <div><b id="t">0:00</b><span>tid</span></div>
   <div><b id="p">–</b><span id="pl">min/km</span></div>
   <div><b id="k">0</b><span>kcal förbrända</span></div>
-  <div><label class="wt"><input id="w" type="number" inputmode="decimal" min="30" max="250" step="0.5" aria-label="Din vikt i kilo">kg</label><span>din vikt</span></div>
+  <div class="vhide"><label class="wt"><input id="w" type="number" inputmode="decimal" min="30" max="250" step="0.5" aria-label="Din vikt i kilo">kg</label><span>din vikt</span></div>
 </div>
 <div class="ctl">
   <button class="main" id="go">Starta pass</button>
@@ -85,6 +90,11 @@ summary{padding:12px 0;cursor:pointer;font-weight:600}
   <div class="bar" id="gbar" role="progressbar" aria-label="Veckans framsteg" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="gb"></i></div>
   <p id="gt"></p>
 </section>
+<section class="share">
+  <div class="gh"><span>Dela live med familjen</span><label><input id="sh" type="checkbox">På</label></div>
+  <p id="shn"></p>
+  <div class="pbar"><button id="shsend">Skicka länk</button><button id="shnew">Ny länk</button></div>
+</section>
 <details open>
   <summary>Tidigare pass</summary>
   <div id="hist"></div>
@@ -101,6 +111,12 @@ var W=load('spar_w',70);if(!(W>20))W=70;
 var G=load('spar_g',20);if(typeof G!=='number')G=20;
 var plan=load('spar_plan2',{w:[],segs:[]});if(!plan||!plan.w||!plan.segs)plan={w:[],segs:[]};
 function savePlan(){try{localStorage.setItem('spar_plan2',JSON.stringify(plan))}catch(e){}}
+function gen(){var a=new Uint8Array(12);crypto.getRandomValues(a);return Array.prototype.map.call(a,function(x){return 'abcdefghjkmnpqrstuvwxyz23456789'.charAt(x%31)}).join('')}
+var code=load('spar_code',null);
+if(typeof code!=='string'||code.length<8){code=gen();try{localStorage.setItem('spar_code',JSON.stringify(code))}catch(e){}}
+var sharing=load('spar_share',false)===true,ses=0,lastPub=0,demoMode=false;
+var SE=new URLSearchParams(location.search).get('se');
+if(!SE||!/^[a-z0-9_-]{8,64}$/i.test(SE))SE=null;
 
 /* Karta */
 var map=L.map('map').setView([60,15],5);
@@ -133,6 +149,18 @@ function kcal(a,d,s,w){
   else m=v<16?4:v<19?6.8:v<22?8:v<25?10:v<30?12:15.8;
   return m*w*s/3600}
 function msg(t){$('msg').textContent=t||''}
+
+/* Dela live */
+function pub(o){try{fetch('https://ntfy.sh/spar-'+code,{method:'POST',body:JSON.stringify(o),keepalive:true}).catch(function(){})}catch(e){}}
+function maybePub(){
+  if(!sharing||demoMode||state!=='run'||!pts.length)return;
+  var n=Date.now();if(n-lastPub<15000)return;lastPub=n;
+  var p=pts[pts.length-1],e=elapsed();
+  pub({s:ses,la:+p[0].toFixed(6),lo:+p[1].toFixed(6),d:Math.round(dist),e:Math.round(e),k:Math.round(kcal(act,dist,e,W)),a:act,t:n})}
+function shareUI(){
+  $('sh').checked=sharing;
+  $('shn').textContent=sharing?'På. Familjen ser dig live medan ett pass pågår, så länge appen är öppen och skärmen är tänd. Alla som har länken kan se din plats under passen, och positionerna sparas några timmar hos den öppna tjänsten ntfy.sh. Med Ny länk slutar den gamla att visa något nytt.':'Av. Slå på för att familjen ska kunna följa dina pass.'}
+function shareLink(){return location.origin+location.pathname+'?se='+code}
 
 /* Veckomål */
 function goalUI(){
@@ -189,13 +217,13 @@ function add(lat,lon){
   var p=[lat,lon],l=pts[pts.length-1];
   if(l){var d=hav(l,p);if(d<4||d>200)return;dist+=d}
   else map.setView(p,17);
-  pts.push(p);trackLine.setLatLngs(pts);showHere(p);
+  pts.push(p);trackLine.setLatLngs(pts);showHere(p);maybePub();
   if(follow&&pts.length>1)map.panTo(p);
   ui()}
 function begin(){
-  pts=[];dist=0;acc=0;ts=1;planning=false;follow=true;state='run';t0=Date.now();
+  pts=[];dist=0;acc=0;ts=1;planning=false;follow=true;state='run';t0=Date.now();ses=Date.now();lastPub=0;demoMode=false;
   trackLine.setLatLngs([]);histLine.setLatLngs([]);ui();
-  tick=setInterval(ui,500);
+  tick=setInterval(function(){ui();maybePub()},500);
   try{navigator.wakeLock&&navigator.wakeLock.request('screen').then(function(l){wl=l}).catch(function(){})}catch(e){}}
 function startGPS(){
   msg('');
@@ -211,7 +239,7 @@ function startGPS(){
     {enableHighAccuracy:true,maximumAge:1000,timeout:15000})}
 function startDemo(){
   var c=map.getCenter(),la=c.lat,lo=c.lng,hd=0;
-  begin();ts=10;msg('Demoläge: simulerad runda där tiden går 10 gånger snabbare. Du behöver inte röra dig.');
+  begin();ts=10;demoMode=true;msg('Demoläge: simulerad runda där tiden går 10 gånger snabbare. Du behöver inte röra dig.');
   var sp=(act==='bike'?7:act==='run'?3:1.4)*0.5*ts;
   add(la,lo);
   demo=setInterval(function(){
@@ -225,7 +253,7 @@ function stopSensors(){
 function pause(){acc=elapsed();state='pause';ui()}
 function resume(){t0=Date.now();state='run';ui()}
 function finish(){
-  var s=elapsed();stopSensors();state='idle';
+  var s=elapsed();if(sharing&&!demoMode&&pts.length)pub({s:ses,f:1,d:Math.round(dist),e:Math.round(s),k:Math.round(kcal(act,dist,s,W)),a:act,t:Date.now()});stopSensors();state='idle';
   if(dist>=20){
     var k=Math.ceil(pts.length/150),sm=pts.filter(function(_,i){return i%k===0||i===pts.length-1});
     hist.unshift({a:act,date:Date.now(),d:dist,s:s,k:Math.round(kcal(act,dist,s,W)),p:sm});hist=hist.slice(0,30);
@@ -276,9 +304,46 @@ $('w').value=W;
 $('w').oninput=function(){var v=parseFloat(this.value.replace(',','.'));if(v>20&&v<300){W=v;try{localStorage.setItem('spar_w',v)}catch(e){}ui()}};
 $('g').value=G;
 $('g').oninput=function(){var v=parseFloat(this.value.replace(',','.'));if(v>=0&&v<1000){G=v;try{localStorage.setItem('spar_g',v)}catch(e){}goalUI()}};
+$('sh').onchange=function(){sharing=this.checked;try{localStorage.setItem('spar_share',JSON.stringify(sharing))}catch(e){}shareUI()};
+$('shsend').onclick=function(){
+  var u=shareLink();
+  if(navigator.share)navigator.share({title:'Följ mitt pass',text:'Här kan du följa mig live under mina pass:',url:u}).catch(function(){});
+  else if(navigator.clipboard)navigator.clipboard.writeText(u).then(function(){msg('Länken är kopierad.')},function(){msg(u)});
+  else msg(u)};
+$('shnew').onclick=function(){code=gen();try{localStorage.setItem('spar_code',JSON.stringify(code))}catch(e){}msg('Ny länk skapad. Skicka den till familjen igen.')};
 window.addEventListener('resize',function(){map.invalidateSize()});
 
+/* Läge för den som följer */
+function startViewer(){
+  document.body.classList.add('viewer');
+  var seen={},cur=0,path=[],last=null,pos=null,first=true;
+  $('ttl').textContent='Följer pass';
+  $('loc').textContent='Centrera';
+  $('loc').onclick=function(){follow=true;if(pos)map.setView(pos,Math.max(map.getZoom(),16))};
+  function paint(){
+    $('d').textContent=km(last.d||0);$('t').textContent=fmtT(last.e||0);$('p').textContent=paceOf(last.a,last.d||0,last.e||0);
+    $('pl').textContent=last.a==='bike'?'km/h':'min/km';$('k').textContent=last.k||0;
+    $('ttl').textContent=(NAMES[last.a]||'Pass')+(last.f?' (avslutad)':' pågår')}
+  function status(){
+    var el=$('pi');
+    if(!last){el.textContent='Ingen pågående delning just nu. Sidan uppdateras automatiskt när ett pass startar.';return}
+    var age=Math.max(0,Math.round((Date.now()-last.t)/1000));
+    el.textContent=last.f?'Passet är avslutat.':(age<60?'Uppdaterad för '+age+' s sedan.':'Ingen uppdatering på '+Math.floor(age/60)+' min. Passet kan vara pausat, eller så har telefonen tappat täckningen.')}
+  var es=new EventSource('https://ntfy.sh/spar-'+SE+'/sse?since=12h');
+  es.onmessage=function(ev){
+    var m,o;
+    try{m=JSON.parse(ev.data);if(m.event!=='message'||seen[m.id])return;seen[m.id]=1;o=JSON.parse(m.message)}catch(e){return}
+    if(!o||typeof o.s!=='number'||o.s<cur)return;
+    if(o.s>cur){cur=o.s;path=[];pos=null}
+    if(typeof o.la==='number'&&typeof o.lo==='number'){path.push([o.la,o.lo]);pos=[o.la,o.lo]}
+    last=o;trackLine.setLatLngs(path);
+    if(pos){showHere(pos);if(first){map.setView(pos,16);first=false}else if(follow)map.panTo(pos)}
+    paint();status()};
+  es.onerror=function(){$('pi').textContent='Tappade anslutningen, försöker igen...'};
+  status();setInterval(status,1000)}
+
 /* Start */
+shareUI();if(SE){startViewer();return}
 renderHist();drawPlan();ui();
 if(planPath().length>1)fitPlan();
 else if(navigator.geolocation)navigator.geolocation.getCurrentPosition(function(p){
